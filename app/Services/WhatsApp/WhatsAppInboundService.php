@@ -198,7 +198,7 @@ class WhatsAppInboundService
             'last_activity_at' => Carbon::now(),
         ])->save();
 
-        Message::withoutGlobalScopes()->create([
+        $stored = Message::withoutGlobalScopes()->create([
             'tenant_id' => $tenantId,
             'conversation_id' => $conversation->id,
             'role' => 'user',
@@ -207,6 +207,12 @@ class WhatsAppInboundService
             'raw_payload' => $message,
             'processed_at' => null,
         ]);
+
+        // Archivos (foto, audio, video, documento, sticker): se descargan ya,
+        // porque la URL de Meta caduca. Va en su propio job para no frenar el webhook.
+        if (in_array($message['type'] ?? null, \App\Jobs\DownloadWhatsAppMedia::MEDIA_TYPES, true)) {
+            \App\Jobs\DownloadWhatsAppMedia::dispatch($stored->id);
+        }
 
         // Tiempo real: avisa a la bandeja del panel que llegó un mensaje.
         \App\Events\ConversationUpdated::dispatch($tenantId, $conversation->id);

@@ -127,6 +127,42 @@ class CloudApiGateway implements WhatsAppGateway
         }
     }
 
+    public function downloadMedia(WhatsappAccount $account, string $mediaId): array
+    {
+        try {
+            // Paso 1: pedir la URL temporal del archivo.
+            $meta = $this->http
+                ->baseUrl("{$this->graphUrl}/{$this->graphVersion}")
+                ->withToken($account->access_token)
+                ->acceptJson()
+                ->get('/' . $mediaId);
+
+            if ($meta->failed() || ! $meta->json('url')) {
+                return ['ok' => false, 'error' => "Meta (media) respondió {$meta->status()}: " . $meta->body()];
+            }
+
+            // Paso 2: bajar el binario (la URL también exige el token).
+            $file = $this->http
+                ->withToken($account->access_token)
+                ->timeout(60)
+                ->get($meta->json('url'));
+
+            if ($file->failed()) {
+                return ['ok' => false, 'error' => "Meta (descarga) respondió {$file->status()}"];
+            }
+
+            return [
+                'ok' => true,
+                'contents' => $file->body(),
+                'mime' => (string) ($meta->json('mime_type') ?: $file->header('Content-Type') ?: 'application/octet-stream'),
+            ];
+        } catch (Throwable $e) {
+            report($e);
+
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
     public function verifyCredentials(WhatsappAccount $account): array
     {
         try {

@@ -39,6 +39,19 @@ class FakeWhatsAppGateway implements WhatsAppGateway
         return ['ok' => true, 'media_id' => 'media.fake' . count($this->sentMedia), 'wa_message_id' => 'wamid.media' . count($this->sentMedia)];
     }
 
+    /** @var array<int, string> media ids pedidos */
+    public array $downloaded = [];
+
+    /** Respuesta de downloadMedia (se puede cambiar en el test). */
+    public array $mediaResponse = ['ok' => true, 'contents' => 'FAKE-BYTES', 'mime' => 'image/jpeg'];
+
+    public function downloadMedia(WhatsappAccount $account, string $mediaId): array
+    {
+        $this->downloaded[] = $mediaId;
+
+        return $this->mediaResponse;
+    }
+
     public function verifyCredentials(WhatsappAccount $account): array
     {
         return $this->credentialsValid

@@ -36,6 +36,15 @@ interface WhatsAppGateway
     ): array;
 
     /**
+     * Descarga un archivo recibido (imagen, audio, video, documento, sticker) a
+     * partir de su media id. Meta solo lo conserva ~30 días y la URL de descarga
+     * caduca en minutos, por eso hay que bajarlo apenas llega.
+     *
+     * @return array{ok: bool, contents?: string, mime?: string, error?: string}
+     */
+    public function downloadMedia(WhatsappAccount $account, string $mediaId): array;
+
+    /**
      * Verifica que las credenciales de la cuenta funcionan (para el botón "probar conexión").
      *
      * @return array{ok: bool, error?: string}
