@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { WebView } from 'react-native-webview';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Notifications from 'expo-notifications';
 import * as WebBrowser from 'expo-web-browser';
 import * as SecureStore from 'expo-secure-store';
@@ -93,8 +94,10 @@ export default function Panel() {
     );
   }
 
+  // SafeAreaView: en Android 15+ la app se dibuja bajo la barra de estado y la de
+  // navegación; sin este margen la parte de arriba del panel no se puede tocar.
   return (
-    <View style={{ flex: 1, backgroundColor: '#06272e' }}>
+    <SafeAreaView edges={['top', 'bottom']} style={{ flex: 1, backgroundColor: '#06272e' }}>
       <WebView
         ref={webRef}
         source={{ uri }}
@@ -116,7 +119,7 @@ export default function Panel() {
         )}
         style={{ flex: 1 }}
       />
-    </View>
+    </SafeAreaView>
   );
 }
 
