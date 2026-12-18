@@ -93,6 +93,39 @@ class Conversaciones extends Page
     public function setFilter(string $filter): void
     {
         $this->filter = $filter;
+        $this->listLimit = self::LIST_PAGE;
+    }
+
+    /** Texto del buscador de la lista (nombre, teléfono, @usuario). */
+    public string $search = '';
+
+    /** Cuántas conversaciones se muestran en la lista (crece con el scroll). */
+    public int $listLimit = self::LIST_PAGE;
+
+    private const LIST_PAGE = 30;
+
+    private ?Collection $listCache = null;
+
+    private bool $listHasMore = false;
+
+    /** Al cambiar la búsqueda, la lista vuelve a empezar desde arriba. */
+    public function updatedSearch(): void
+    {
+        $this->listLimit = self::LIST_PAGE;
+    }
+
+    /** Carga otra tanda de conversaciones (scroll infinito de la lista). */
+    public function loadMoreConversations(): void
+    {
+        $this->listLimit += self::LIST_PAGE;
+        $this->listCache = null;
+    }
+
+    public function hasMoreConversations(): bool
+    {
+        $this->conversations();
+
+        return $this->listHasMore;
     }
 
     /**
@@ -119,17 +152,61 @@ class Conversaciones extends Page
         // recalculando la lista de conversaciones y el hilo abierto.
     }
 
-    /** Lista de conversaciones del tenant, filtrada por pestaña. */
+    /**
+     * Lista de conversaciones del tenant, filtrada por pestaña y buscador. Se
+     * cargan de a LIST_PAGE; el resto llega con el scroll (loadMoreConversations).
+     */
     public function conversations(): Collection
     {
-        return Conversation::query()
+        if ($this->listCache !== null) {
+            return $this->listCache;
+        }
+
+        $rows = Conversation::query()
             ->with(['customer', 'lastMessage'])
             ->when($this->filter === 'bot', fn ($q) => $q->where('status', 'bot'))
             ->when($this->filter === 'humano', fn ($q) => $q->where('status', 'humano'))
+            ->when(trim($this->search) !== '', fn ($q) => $this->applySearch($q, trim($this->search)))
             ->orderByDesc('last_activity_at')
             ->orderByDesc('id')
-            ->limit(80)
+            ->limit($this->listLimit + 1) // uno de más para saber si quedan
             ->get();
+
+        $this->listHasMore = $rows->count() > $this->listLimit;
+
+        return $this->listCache = $rows->take($this->listLimit)->values();
+    }
+
+    /**
+     * Busca en TODAS las conversaciones (no solo las cargadas): nombre de
+     * WhatsApp, teléfono, BSUID, y nombre/teléfono/@usuario del cliente.
+     * LOWER+LIKE para que funcione igual en PostgreSQL y en SQLite (tests).
+     */
+    private function applySearch($query, string $term): void
+    {
+        $like = '%' . mb_strtolower($term) . '%';
+        // Para teléfonos: "987 654 321" o "+51987..." → solo dígitos.
+        $digits = preg_replace('/\D/', '', $term);
+        $digitsLike = strlen($digits) >= 3 ? '%' . $digits . '%' : null;
+
+        $query->where(function ($q) use ($like, $digitsLike): void {
+            $q->whereRaw('LOWER(contact_name) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(wa_user_id) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(phone) LIKE ?', [$like])
+                ->orWhereHas('customer', function ($c) use ($like, $digitsLike): void {
+                    $c->where(function ($c) use ($like, $digitsLike): void {
+                        $c->whereRaw('LOWER(name) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(username) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(phone) LIKE ?', [$like]);
+                        if ($digitsLike) {
+                            $c->orWhere('phone', 'like', $digitsLike);
+                        }
+                    });
+                });
+            if ($digitsLike) {
+                $q->orWhere('phone', 'like', $digitsLike);
+            }
+        });
     }
 
     /** Contadores para las pestañas. */

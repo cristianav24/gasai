@@ -252,4 +252,51 @@ class ConversacionesTest extends TestCase
         $this->assertTrue($ids->contains($mia->id));
         $this->assertSame(1, $ids->count());
     }
+
+    private function muchas(int $n): void
+    {
+        for ($i = 1; $i <= $n; $i++) {
+            Conversation::create([
+                'tenant_id' => $this->tenant->id,
+                'wa_user_id' => "5190000{$i}",
+                'phone' => '+5190000' . str_pad((string) $i, 4, '0', STR_PAD_LEFT),
+                'contact_name' => "Cliente {$i}",
+                'channel' => 'whatsapp',
+                'status' => 'bot',
+                'last_activity_at' => now()->subMinutes($i),
+            ]);
+        }
+    }
+
+    public function test_la_lista_carga_por_tandas_con_scroll(): void
+    {
+        $this->muchas(70);
+
+        $lw = Livewire::test(Conversaciones::class);
+        $this->assertCount(30, $lw->instance()->conversations());
+        $this->assertTrue($lw->instance()->hasMoreConversations());
+
+        $lw->call('loadMoreConversations')->call('loadMoreConversations');
+        $this->assertCount(70, $lw->instance()->conversations());
+        $this->assertFalse($lw->instance()->hasMoreConversations());
+    }
+
+    public function test_el_buscador_encuentra_conversaciones_fuera_de_la_primera_tanda(): void
+    {
+        $this->muchas(70);
+
+        // "Cliente 65" es de las más antiguas: no está en las primeras 30.
+        $porNombre = Livewire::test(Conversaciones::class)->set('search', 'cliente 65')
+            ->instance()->conversations();
+        $this->assertSame(['Cliente 65'], $porNombre->pluck('contact_name')->all());
+
+        // Por teléfono (+51900000065), escrito con espacios y prefijo.
+        $porTelefono = Livewire::test(Conversaciones::class)->set('search', '+51 900 000 065')
+            ->instance()->conversations();
+        $this->assertSame(['Cliente 65'], $porTelefono->pluck('contact_name')->all());
+
+        $nada = Livewire::test(Conversaciones::class)->set('search', 'zzz-no-existe')
+            ->instance()->conversations();
+        $this->assertCount(0, $nada);
+    }
 }

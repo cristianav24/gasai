@@ -45,6 +45,16 @@
         .gx .tab.active .cbadge { background:#f59e0b; color:#1c1917; }
 
         .gx .list { display: flex; flex-direction: column; overflow-y: auto; flex:1; }
+        .gx .search { position:relative; margin-top:.6rem; }
+        .gx .search input { width:100%; padding:.45rem .7rem .45rem 2rem; font-size:.84rem; color:var(--text);
+            background:var(--elev); border:1px solid var(--border); border-radius:.6rem; outline:none; }
+        .gx .search input:focus { border-color:#f59e0b; }
+        .gx .search-ic { position:absolute; left:.6rem; top:50%; transform:translateY(-50%); width:15px; height:15px; color:var(--muted); }
+        .gx .search-spin { position:absolute; right:.6rem; top:50%; transform:translateY(-50%); color:var(--muted); font-size:.8rem; }
+        .gx .list-end { min-height:1px; }
+        .gx .list-more { display:block; width:calc(100% - 1.7rem); margin:.6rem auto; font-size:.78rem; font-weight:600; color:var(--muted);
+            background:var(--elev); border:1px solid var(--border); border-radius:999px; padding:.35rem .9rem; cursor:pointer; }
+        .gx .list-more:hover { color:var(--text); }
         .gx .conv { display: flex; gap: .7rem; align-items: center; width: 100%; text-align: left;
             padding: .65rem .85rem; border: 0; border-bottom: 1px solid var(--border); background: transparent;
             color: var(--text); cursor: pointer; transition: background .15s ease; }
@@ -128,8 +138,23 @@
                         🧑 Míos <span class="cbadge">{{ $cnt['humano'] }}</span>
                     </button>
                 </div>
+                <div class="search">
+                    <x-heroicon-o-magnifying-glass class="search-ic" />
+                    <input type="search" wire:model.live.debounce.350ms="search"
+                           placeholder="Buscar nombre, teléfono o @usuario" autocomplete="off">
+                    <span wire:loading wire:target="search" class="search-spin">…</span>
+                </div>
             </div>
-            <div class="list">
+            <div class="list" wire:key="list-{{ $filter }}-{{ md5($search) }}"
+                 x-init="
+                    const el = $el;
+                    new IntersectionObserver((e) => {
+                        if (e[0].isIntersecting && el.querySelector('.list-more') && !el.__loading) {
+                            el.__loading = true;
+                            $wire.loadMoreConversations().then(() => { el.__loading = false; });
+                        }
+                    }, { root: el, rootMargin: '120px' }).observe(el.querySelector('.list-end'));
+                 ">
                 @forelse ($this->conversations() as $c)
                     @php($preview = \Illuminate\Support\Str::limit($c->lastMessage?->content, 38))
                     <div wire:click="select({{ $c->id }})" class="conv {{ $selectedId === $c->id ? 'active' : '' }}" role="button" tabindex="0">
@@ -153,9 +178,22 @@
                 @empty
                     <div class="empty" style="padding:2.5rem 1rem;">
                         <x-heroicon-o-inbox />
-                        No hay conversaciones en esta pestaña.
+                        @if (trim($search) !== '')
+                            Ninguna conversación coincide con “{{ $search }}”.
+                        @else
+                            No hay conversaciones en esta pestaña.
+                        @endif
                     </div>
                 @endforelse
+                {{-- Centinela del scroll infinito: al verse, pide otra tanda. --}}
+                <div class="list-end">
+                    @if ($this->hasMoreConversations())
+                        <button type="button" class="list-more" wire:click="loadMoreConversations">
+                            <span wire:loading.remove wire:target="loadMoreConversations">Ver más conversaciones</span>
+                            <span wire:loading wire:target="loadMoreConversations">Cargando…</span>
+                        </button>
+                    @endif
+                </div>
             </div>
         </div>
 
