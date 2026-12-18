@@ -127,6 +127,112 @@ class CloudApiGateway implements WhatsAppGateway
         }
     }
 
+    public function listTemplates(WhatsappAccount $account): array
+    {
+        if (blank($account->waba_id)) {
+            return ['ok' => false, 'error' => 'La cuenta de WhatsApp no tiene WABA ID configurado.'];
+        }
+
+        try {
+            $response = $this->http
+                ->baseUrl("{$this->graphUrl}/{$this->graphVersion}")
+                ->withToken($account->access_token)
+                ->acceptJson()
+                ->get("/{$account->waba_id}/message_templates", [
+                    'fields' => 'name,status,category,language,components',
+                    'status' => 'APPROVED',
+                    'limit' => 100,
+                ]);
+
+            if ($response->failed()) {
+                return ['ok' => false, 'error' => "Meta respondió {$response->status()}: " . $response->body()];
+            }
+
+            $templates = [];
+            foreach ($response->json('data') ?? [] as $t) {
+                if (($t['status'] ?? '') !== 'APPROVED') {
+                    continue;
+                }
+                $components = collect($t['components'] ?? []);
+                $header = $components->firstWhere('type', 'HEADER');
+                $buttons = $components->firstWhere('type', 'BUTTONS');
+
+                // Solo soportamos variables en el cuerpo.
+                $headerConVariables = $header && (($header['format'] ?? 'TEXT') !== 'TEXT' || str_contains($header['text'] ?? '', '{{'));
+                $botonConVariables = $buttons && str_contains(json_encode($buttons['buttons'] ?? []), '{{');
+                if ($headerConVariables || $botonConVariables) {
+                    continue;
+                }
+
+                $body = (string) ($components->firstWhere('type', 'BODY')['text'] ?? '');
+                preg_match_all('/\{\{\s*(\w+)\s*\}\}/', $body, $m);
+
+                $templates[] = [
+                    'name' => (string) $t['name'],
+                    'language' => (string) $t['language'],
+                    'category' => (string) ($t['category'] ?? ''),
+                    'body' => $body,
+                    'params' => array_values(array_unique($m[1])),
+                ];
+            }
+
+            return ['ok' => true, 'templates' => $templates];
+        } catch (Throwable $e) {
+            report($e);
+
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    public function sendTemplate(WhatsappAccount $account, string $recipient, string $name, string $language, array $params = []): array
+    {
+        try {
+            $template = ['name' => $name, 'language' => ['code' => $language]];
+
+            if ($params !== []) {
+                $parameters = [];
+                foreach ($params as $key => $value) {
+                    $p = ['type' => 'text', 'text' => (string) $value];
+                    // Variables con nombre ({{nombre}}) llevan parameter_name;
+                    // las numeradas ({{1}}) van por orden.
+                    if (! ctype_digit((string) $key)) {
+                        $p['parameter_name'] = (string) $key;
+                    }
+                    $parameters[] = $p;
+                }
+                $template['components'] = [['type' => 'body', 'parameters' => $parameters]];
+            }
+
+            $payload = [
+                'messaging_product' => 'whatsapp',
+                'recipient_type' => 'individual',
+                'type' => 'template',
+                'template' => $template,
+            ];
+            if ($this->isPhoneNumber($recipient)) {
+                $payload['to'] = $recipient;
+            } else {
+                $payload['recipient'] = $recipient;
+            }
+
+            $response = $this->http
+                ->baseUrl($this->endpoint($account->phone_number_id))
+                ->withToken($account->access_token)
+                ->acceptJson()
+                ->post('/messages', $payload);
+
+            if ($response->failed()) {
+                return ['ok' => false, 'error' => "Meta respondió {$response->status()}: " . ($response->json('error.error_data.details') ?: $response->json('error.message') ?: $response->body())];
+            }
+
+            return ['ok' => true, 'wa_message_id' => $response->json('messages.0.id')];
+        } catch (Throwable $e) {
+            report($e);
+
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
     public function downloadMedia(WhatsappAccount $account, string $mediaId): array
     {
         try {

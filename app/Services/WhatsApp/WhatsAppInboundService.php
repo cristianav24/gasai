@@ -186,10 +186,22 @@ class WhatsAppInboundService
         }
 
         // Una conversación por contacto (clave estable = wa_user_id).
-        $conversation = Conversation::withoutGlobalScope(\App\Models\Scopes\TenantScope::class)->firstOrCreate(
-            ['tenant_id' => $tenantId, 'wa_user_id' => $waUserId, 'channel' => 'whatsapp'],
-            ['status' => 'bot', 'customer_id' => $customer?->id, 'phone' => $phone],
-        );
+        $convQuery = fn () => Conversation::withoutGlobalScope(\App\Models\Scopes\TenantScope::class)
+            ->where('tenant_id', $tenantId)->where('channel', 'whatsapp');
+
+        $conversation = $convQuery()->where('wa_user_id', $waUserId)->first();
+
+        // Chat iniciado por nosotros con "Nuevo chat": se creó con el número
+        // (aún no conocíamos su BSUID). Al responder, lo enlazamos por teléfono.
+        if (! $conversation && $phone) {
+            $conversation = $convQuery()->where('phone', $phone)->first();
+            $conversation?->forceFill(['wa_user_id' => $waUserId]);
+        }
+
+        $conversation ??= Conversation::withoutGlobalScope(\App\Models\Scopes\TenantScope::class)->create([
+            'tenant_id' => $tenantId, 'wa_user_id' => $waUserId, 'channel' => 'whatsapp',
+            'status' => 'bot', 'customer_id' => $customer?->id, 'phone' => $phone,
+        ]);
 
         $conversation->forceFill([
             'phone' => $phone ?: $conversation->phone,

@@ -125,7 +125,10 @@
             <div class="list-head">
                 <div class="lh-title" style="display:flex;justify-content:space-between;align-items:center;">
                     <span style="display:flex;align-items:center;gap:.4rem;"><x-heroicon-s-chat-bubble-left-right style="width:20px;height:20px;color:#f59e0b;" /> Conversaciones</span>
-                    <button class="collapse-btn" wire:click="toggleList" title="Minimizar lista"><x-heroicon-o-chevron-double-left style="width:16px;height:16px;" /></button>
+                    <span style="display:flex;align-items:center;gap:.4rem;">
+                        {{ $this->nuevoChatAction }}
+                        <button class="collapse-btn" wire:click="toggleList" title="Minimizar lista"><x-heroicon-o-chevron-double-left style="width:16px;height:16px;" /></button>
+                    </span>
                 </div>
                 <div class="tabs">
                     <button class="tab {{ $filter === 'all' ? 'active' : '' }}" wire:click="setFilter('all')">

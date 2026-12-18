@@ -7,7 +7,12 @@ use App\Models\Message;
 use App\Models\WhatsappAccount;
 use App\Services\WhatsApp\WhatsAppGateway;
 use BackedEnum;
+use Filament\Actions\Action;
 use Filament\Facades\Filament;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
+use Filament\Schemas\Components\Text;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Support\Icons\Heroicon;
@@ -150,6 +155,170 @@ class Conversaciones extends Page
     {
         // El solo hecho de que Livewire llame este método re-renderiza la vista,
         // recalculando la lista de conversaciones y el hilo abierto.
+    }
+
+    /** Máximo de variables por plantilla que muestra el formulario. */
+    private const MAX_TEMPLATE_PARAMS = 6;
+
+    /**
+     * Plantillas aprobadas de la cuenta, cacheadas 10 min (las pide a Meta).
+     *
+     * @return list<array{name: string, language: string, category: string, body: string, params: list<string>}>
+     */
+    private function templates(): array
+    {
+        $account = WhatsappAccount::where('tenant_id', Filament::getTenant()?->getKey())->first();
+        if (! $account) {
+            return [];
+        }
+
+        return cache()->remember("wa-templates:{$account->id}", now()->addMinutes(10), function () use ($account) {
+            $r = app(WhatsAppGateway::class)->listTemplates($account);
+
+            return ($r['ok'] ?? false) ? $r['templates'] : [];
+        });
+    }
+
+    /** @return array{name: string, language: string, category: string, body: string, params: list<string>}|null */
+    private function templateByKey(?string $key): ?array
+    {
+        foreach ($this->templates() as $t) {
+            if ($t['name'] . '|' . $t['language'] === $key) {
+                return $t;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * "Nuevo chat": escribir a un número que no nos escribió. WhatsApp solo lo
+     * permite con una plantilla aprobada por Meta (cada envío se cobra). Cuando
+     * el cliente responde, se abre la ventana de 24 h y ya se chatea libre.
+     */
+    public function nuevoChatAction(): Action
+    {
+        return Action::make('nuevoChat')
+            ->label('Nuevo chat')
+            ->icon('heroicon-o-pencil-square')
+            ->size('xs')
+            ->modalHeading('Escribir a un número nuevo')
+            ->modalDescription('WhatsApp solo permite iniciar la conversación con una plantilla aprobada por Meta (se cobra por envío). Cuando el cliente responda, podrás chatear libremente durante 24 h.')
+            ->modalSubmitActionLabel('Enviar plantilla')
+            ->modalWidth('lg')
+            ->schema(fn (): array => array_merge([
+                TextInput::make('phone')
+                    ->label('Número de WhatsApp')
+                    ->placeholder('987 654 321 o +51 987 654 321')
+                    ->helperText('Sin código de país se asume Perú (+51).')
+                    ->required()
+                    ->tel(),
+                Select::make('template')
+                    ->label('Plantilla')
+                    ->options(collect($this->templates())->mapWithKeys(fn ($t) => [
+                        $t['name'] . '|' . $t['language'] => "{$t['name']} ({$t['language']}) · " . ucfirst(strtolower($t['category'])),
+                    ])->all())
+                    ->required()
+                    ->live()
+                    ->native(false)
+                    ->helperText(fn (): ?string => $this->templates() === []
+                        ? 'No hay plantillas aprobadas. Créalas en WhatsApp Manager › Plantillas de mensajes.'
+                        : null),
+                Text::make(fn (Get $get): string => $this->templateByKey($get('template'))['body'] ?? '')
+                    ->visible(fn (Get $get): bool => $this->templateByKey($get('template')) !== null),
+            ], collect(range(0, self::MAX_TEMPLATE_PARAMS - 1))->map(fn (int $i) => TextInput::make("p{$i}")
+                ->label(function (Get $get) use ($i): string {
+                    $name = $this->templateByKey($get('template'))['params'][$i] ?? (string) ($i + 1);
+
+                    return 'Variable {{' . $name . '}}';
+                })
+                ->required()
+                ->maxLength(200)
+                ->visible(fn (Get $get): bool => isset($this->templateByKey($get('template'))['params'][$i]))
+            )->all()))
+            ->action(function (array $data, Action $action): void {
+                $this->startNewChat($data, $action);
+            });
+    }
+
+    /** Normaliza a E.164. Sin código de país (9 dígitos que empiezan en 9) → Perú. */
+    public static function normalizePhone(string $input): ?string
+    {
+        $digits = preg_replace('/\D/', '', $input) ?? '';
+        if (strlen($digits) === 9 && str_starts_with($digits, '9')) {
+            $digits = '51' . $digits;
+        }
+
+        return (strlen($digits) >= 8 && strlen($digits) <= 15) ? '+' . $digits : null;
+    }
+
+    private function startNewChat(array $data, Action $action): void
+    {
+        $tenantId = Filament::getTenant()?->getKey();
+        $phone = self::normalizePhone((string) ($data['phone'] ?? ''));
+        $template = $this->templateByKey($data['template'] ?? null);
+        $account = WhatsappAccount::where('tenant_id', $tenantId)->first();
+
+        if (! $phone) {
+            Notification::make()->danger()->title('Número no válido')->send();
+            $action->halt();
+        }
+        if (! $template || ! $account) {
+            Notification::make()->danger()->title('Falta la plantilla o la cuenta de WhatsApp')->send();
+            $action->halt();
+        }
+
+        $params = [];
+        $body = $template['body'];
+        foreach ($template['params'] as $i => $name) {
+            $value = trim((string) ($data["p{$i}"] ?? ''));
+            $params[$name] = $value;
+            $body = preg_replace('/\{\{\s*' . preg_quote($name, '/') . '\s*\}\}/', addcslashes($value, '\\$'), $body);
+        }
+
+        $result = app(WhatsAppGateway::class)->sendTemplate($account, $phone, $template['name'], $template['language'], $params);
+        if (! ($result['ok'] ?? false)) {
+            Notification::make()->danger()->title('WhatsApp no aceptó el envío')->body($result['error'] ?? '')->persistent()->send();
+            $action->halt();
+        }
+
+        // Reutiliza el chat si ya existía con ese número; si no, lo crea.
+        $digits = ltrim($phone, '+');
+        $conversation = Conversation::where('channel', 'whatsapp')
+            ->where(fn ($q) => $q->where('phone', $phone)->orWhere('wa_user_id', $digits))
+            ->first();
+
+        if (! $conversation) {
+            $customer = \App\Models\Customer::where('phone', $phone)->first();
+            $conversation = Conversation::create([
+                'tenant_id' => $tenantId,
+                'channel' => 'whatsapp',
+                'wa_user_id' => $customer?->wa_user_id ?: $digits,
+                'phone' => $phone,
+                'customer_id' => $customer?->id,
+                'contact_name' => $customer?->name,
+                // Lo inició una persona: la respuesta del cliente la atiende ella.
+                'status' => 'humano',
+                'assigned_user_id' => auth()->id(),
+            ]);
+        }
+
+        $conversation->messages()->create([
+            'tenant_id' => $tenantId,
+            'role' => 'assistant',
+            'content' => $body,
+            'wa_message_id' => $result['wa_message_id'] ?? null,
+            'raw_payload' => ['template' => ['name' => $template['name'], 'language' => $template['language'], 'params' => $params]],
+        ]);
+        $conversation->update(['last_activity_at' => now()]);
+
+        $this->search = '';
+        $this->filter = 'all';
+        $this->listLimit = self::LIST_PAGE;
+        $this->select($conversation->id);
+
+        Notification::make()->success()->title('Plantilla enviada')
+            ->body('Cuando el cliente responda podrás chatear libremente.')->send();
     }
 
     /**

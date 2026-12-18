@@ -39,6 +39,32 @@ class FakeWhatsAppGateway implements WhatsAppGateway
         return ['ok' => true, 'media_id' => 'media.fake' . count($this->sentMedia), 'wa_message_id' => 'wamid.media' . count($this->sentMedia)];
     }
 
+    /** @var list<array{name: string, language: string, category: string, body: string, params: list<string>}> */
+    public array $templates = [[
+        'name' => 'contacto_cliente', 'language' => 'es', 'category' => 'UTILITY',
+        'body' => 'Hola {{1}}, te escribimos de H2O Wanka.', 'params' => ['1'],
+    ]];
+
+    /** @var array<int, array{to: string, name: string, language: string, params: array<string, string>}> */
+    public array $sentTemplates = [];
+
+    public bool $templateOk = true;
+
+    public function listTemplates(WhatsappAccount $account): array
+    {
+        return ['ok' => true, 'templates' => $this->templates];
+    }
+
+    public function sendTemplate(WhatsappAccount $account, string $recipient, string $name, string $language, array $params = []): array
+    {
+        if (! $this->templateOk) {
+            return ['ok' => false, 'error' => 'Plantilla rechazada (fake).'];
+        }
+        $this->sentTemplates[] = ['to' => $recipient, 'name' => $name, 'language' => $language, 'params' => $params];
+
+        return ['ok' => true, 'wa_message_id' => 'wamid.tpl' . count($this->sentTemplates)];
+    }
+
     /** @var array<int, string> media ids pedidos */
     public array $downloaded = [];
 

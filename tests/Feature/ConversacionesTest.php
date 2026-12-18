@@ -299,4 +299,79 @@ class ConversacionesTest extends TestCase
             ->instance()->conversations();
         $this->assertCount(0, $nada);
     }
+
+    private function cuentaWhatsapp(): void
+    {
+        WhatsappAccount::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id, 'phone_number_id' => 'PN_NEW', 'waba_id' => 'WABA_1',
+            'access_token' => 't', 'status' => 'connected',
+        ]);
+    }
+
+    public function test_nuevo_chat_envia_plantilla_y_crea_la_conversacion(): void
+    {
+        $this->cuentaWhatsapp();
+
+        Livewire::test(Conversaciones::class)
+            ->callAction('nuevoChat', ['phone' => '912 345 678', 'template' => 'contacto_cliente|es', 'p0' => 'Rosa'])
+            ->assertHasNoActionErrors();
+
+        $this->assertSame([['to' => '+51912345678', 'name' => 'contacto_cliente', 'language' => 'es', 'params' => ['1' => 'Rosa']]],
+            $this->gateway->sentTemplates);
+
+        $c = Conversation::firstWhere('phone', '+51912345678');
+        $this->assertNotNull($c);
+        $this->assertSame('humano', $c->status);
+        $this->assertSame('Hola Rosa, te escribimos de H2O Wanka.', $c->messages()->first()->content);
+    }
+
+    public function test_nuevo_chat_reutiliza_la_conversacion_existente(): void
+    {
+        $this->cuentaWhatsapp();
+        $c = $this->conversation(recentInbound: false); // +51987654321
+
+        Livewire::test(Conversaciones::class)
+            ->callAction('nuevoChat', ['phone' => '+51 987 654 321', 'template' => 'contacto_cliente|es', 'p0' => 'Ana']);
+
+        $this->assertSame(1, Conversation::count());
+        $this->assertSame(1, $c->messages()->count());
+    }
+
+    public function test_si_meta_rechaza_la_plantilla_no_crea_nada(): void
+    {
+        $this->cuentaWhatsapp();
+        $this->gateway->templateOk = false;
+
+        Livewire::test(Conversaciones::class)
+            ->callAction('nuevoChat', ['phone' => '912345678', 'template' => 'contacto_cliente|es', 'p0' => 'X']);
+
+        $this->assertSame(0, Conversation::count());
+    }
+
+    public function test_la_respuesta_del_cliente_con_bsuid_cae_en_el_chat_iniciado_por_numero(): void
+    {
+        $this->cuentaWhatsapp();
+        Livewire::test(Conversaciones::class)
+            ->callAction('nuevoChat', ['phone' => '912345678', 'template' => 'contacto_cliente|es', 'p0' => 'Rosa']);
+
+        // El cliente responde: Meta manda su BSUID en user_id.
+        app(\App\Services\WhatsApp\WhatsAppInboundService::class)->handlePayload(['entry' => [['changes' => [['value' => [
+            'metadata' => ['phone_number_id' => 'PN_NEW'],
+            'contacts' => [['profile' => ['name' => 'Rosa'], 'wa_id' => '51912345678', 'user_id' => 'PE.ABC123']],
+            'messages' => [['from' => '51912345678', 'user_id' => 'PE.ABC123', 'id' => 'wamid.r1', 'type' => 'text', 'text' => ['body' => 'Hola, sí']]],
+        ]]]]]]);
+
+        $this->assertSame(1, Conversation::count());
+        $c = Conversation::first();
+        $this->assertSame('PE.ABC123', $c->wa_user_id);
+        $this->assertTrue($c->within24hWindow());
+        $this->assertSame(2, $c->messages()->count());
+    }
+
+    public function test_normaliza_numeros_peruanos(): void
+    {
+        $this->assertSame('+51912345678', Conversaciones::normalizePhone('912 345 678'));
+        $this->assertSame('+51912345678', Conversaciones::normalizePhone('+51 912-345-678'));
+        $this->assertNull(Conversaciones::normalizePhone('123'));
+    }
 }
